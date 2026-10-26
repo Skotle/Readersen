@@ -197,29 +197,21 @@ public class comment_Parser {
                                                            int articleNo, int maxRetry,
                                                            AtomicInteger totalRetries,
                                                            AtomicInteger failedRequests) {
-        String payload, referer;
-
-        if ("mini".equals(TYPE)) {
-            payload = "id=" + ID + "&no=" + articleNo + "&cmt_id=" + ID + "&cmt_no=" + articleNo +
-                    "&focus_cno=&focus_pno=&e_s_n_o=2fepbec219ebdd65ff3eef86e54781" +
-                    "&comment_page=1&sort=R&prevCnt=&board_type=&_GALLTYPE_=MI&secret_article_key=";
-            referer = "https://gall.dcinside.com/mini/board/view/?id=" + ID + "&no=" + articleNo;
-        } else if ("m".equals(TYPE)) {
-            payload = "id=" + ID + "&no=" + articleNo + "&cmt_id=" + ID + "&cmt_no=" + articleNo +
-                    "&focus_cno=&focus_pno=&e_s_n_o=3eabc219ebdd65ff3eef86e54781" +
-                    "&comment_page=1&sort=R&prevCnt=&board_type=&_GALLTYPE_=M&secret_article_key=";
-            referer = "https://gall.dcinside.com/mgallery/board/view/?id=" + ID + "&no=" + articleNo;
-        } else {
-            payload = "id=" + ID + "&no=" + articleNo + "&cmt_id=" + ID + "&cmt_no=" + articleNo +
-                    "&focus_cno=&focus_pno=&e_s_n_o=3eabc219ebdd65ff3eef86e54781" +
-                    "&comment_page=1&sort=R&prevCnt=&board_type=&_GALLTYPE_=G&secret_article_key=";
-            referer = "https://gall.dcinside.com/board/view/?id=" + ID + "&no=" + articleNo;
-        }
-
-        HttpRequest request = HttpRequest.newBuilder()
-                .uri(URI.create("https://gall.dcinside.com/board/comment/"))
+        String galleryType = "mini".equals(TYPE) ? "MI" : "m".equals(TYPE) ? "M" : "G";
+        String boardPath = "mini".equals(TYPE) ? "mini/" : "m".equals(TYPE) ? "mgallery/" : "";
+        String encodedId = java.net.URLEncoder.encode(ID, StandardCharsets.UTF_8);
+        String referer = "https://gall.dcinside.com/" + boardPath
+                + "board/view/?id=" + encodedId + "&no=" + articleNo;
+        String userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Safari/537.36";
+        String payload = "id=" + encodedId + "&no=" + articleNo
+                + "&cmt_id=" + encodedId + "&cmt_no=" + articleNo
+                + "&focus_cno=&focus_pno=&e_s_n_o=0f317ce69463bdfaebe16f49"
+                + "&comment_page=1&sort=D&prevCnt=&_GALLTYPE_=" + galleryType
+                + "&secret_article_key=&clean=&nptest=";
+        HttpRequest request = HttpRequest.newBuilder(URI.create("https://gall.dcinside.com/board/comment/"))
+                .version(HttpClient.Version.HTTP_1_1)
                 .timeout(Duration.ofSeconds(15))
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Safari/537.36")
+                .header("User-Agent", userAgent)
                 .header("Accept", "application/json, text/javascript, */*; q=0.01")
                 .header("Accept-Language", "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7")
                 .header("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
@@ -228,49 +220,31 @@ public class comment_Parser {
                 .header("Referer", referer)
                 .POST(HttpRequest.BodyPublishers.ofString(payload, StandardCharsets.UTF_8))
                 .build();
-
         return client.sendAsync(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
-                .thenCompose(response -> {
-                    int status = response.statusCode();
-                    if (status == 403 || status == 429 || status == 503) {
-                        totalRetries.incrementAndGet();
-                        if (maxRetry > 0) {
-                            return sendWithRetry(client, ID, TYPE, articleNo,
-                                    maxRetry - 1, totalRetries, failedRequests);
-                        }
-
-                        failedRequests.incrementAndGet();
-                        System.out.println("\n글 번호: " + articleNo + " 차단성 응답(" + status + "), 스킵됨");
-                        return CompletableFuture.completedFuture("");
+                .thenApply(response -> {
+                    if (response.statusCode() != 200) {
+                        throw new IllegalStateException("댓글 HTTP " + response.statusCode());
                     }
-
-                    if (status < 200 || status >= 300) {
-                        totalRetries.incrementAndGet();
-                        if (maxRetry > 0) {
-                            return sendWithRetry(client, ID, TYPE, articleNo,
-                                    maxRetry - 1, totalRetries, failedRequests);
-                        }
-
-                        failedRequests.incrementAndGet();
-                        System.out.println("\n글 번호: " + articleNo + " HTTP " + status + ", 스킵됨");
-                        return CompletableFuture.completedFuture("");
+                    String body = response.body().strip();
+                    if (!body.startsWith("{") || !body.endsWith("}")
+                            || !body.contains("\"comments\"") || !body.contains("\"total_cnt\"")) {
+                        throw new IllegalStateException("댓글 응답 형식 오류 (HTTP 200, 정상 댓글 응답이 아님)");
                     }
-
-                    return CompletableFuture.completedFuture(response.body());
+                    return body;
                 })
                 .exceptionallyCompose(ex -> {
-                    totalRetries.incrementAndGet();
                     if (maxRetry > 0) {
-                        return sendWithRetry(client, ID, TYPE, articleNo,
-                                maxRetry - 1, totalRetries, failedRequests);
-                    } else {
-                        failedRequests.incrementAndGet();
-                        System.out.println("\n글 번호: " + articleNo + " 요청 실패, 스킵됨");
-                        return CompletableFuture.completedFuture("");
+                        totalRetries.incrementAndGet();
+                        // Avoid immediately repeating a rejected or throttled request.
+                        return CompletableFuture.supplyAsync(() -> true,
+                                        CompletableFuture.delayedExecutor(4L - maxRetry, TimeUnit.SECONDS))
+                                .thenCompose(ignored -> sendWithRetry(client, ID, TYPE, articleNo,
+                                        maxRetry - 1, totalRetries, failedRequests));
                     }
+                    // The caller records the failure once and excludes it from successful requests.
+                    return CompletableFuture.failedFuture(ex);
                 });
     }
-
     private static List<Map<String, String>> extractNamesWithInfo(String json) {
         List<Map<String, String>> result = new ArrayList<>();
         int idx = 0;

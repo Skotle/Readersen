@@ -1,0 +1,16 @@
+created_at=2026-10-26T15:03:06.5678828
+id=rome
+type=m
+range_mode=DATE
+input_start_page=
+input_end_page=
+input_start_date=2026-01-01
+input_end_date=2026-10-26
+detected_start_page=1
+detected_end_page=1343
+comment_threads=30
+include_comments=true
+posts=67110
+comment_targets=54910
+comments=269061
+elapsed_seconds=299

@@ -101,6 +101,11 @@ public class Main {
         runScopeBox.setSelectedItem("댓글까지 진행");
 
         JButton btnRun = new JButton("분석 시작");
+        JButton btnPause = new JButton("일시정지");
+        JCheckBox limitRequests = new JCheckBox("요청 속도 제한 (초당 185회)", true);
+        JLabel lblControl = new JLabel("실행 대기");
+        btnPause.setEnabled(false);
+        limitRequests.setEnabled(false);
         JButton btnRunPostProcess = new JButton("선택 실행");
         JButton btnSelectAll = new JButton("전체 선택");
         JButton btnClearAll = new JButton("선택 해제");
@@ -126,6 +131,22 @@ public class Main {
         inputPanel.add(new JLabel(" 실행 범위:")); inputPanel.add(runScopeBox);
         inputPanel.add(new JLabel(" 댓글 스레드 수:")); inputPanel.add(threadBox);
         inputPanel.add(new JLabel(" 작업 실행:")); inputPanel.add(btnRun);
+        JPanel controlPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 5, 0));
+        controlPanel.add(btnPause);
+        controlPanel.add(limitRequests);
+        controlPanel.add(lblControl);
+        inputPanel.add(new JLabel(" 실행 제어:")); inputPanel.add(controlPanel);
+        btnPause.addActionListener(e -> {
+            boolean pause = "일시정지".equals(btnPause.getText());
+            RunControl.setPaused(pause);
+            btnPause.setText(pause ? "재개" : "일시정지");
+            lblControl.setText(pause ? "일시정지 중 (진행 중인 요청은 완료)" : "실행 중");
+            System.out.println(pause ? "새 요청을 일시정지합니다." : "요청을 재개합니다.");
+        });
+        limitRequests.addActionListener(e -> {
+            RunControl.setRateLimited(limitRequests.isSelected());
+            System.out.println(limitRequests.isSelected() ? "요청 속도 제한 적용: 초당 185회" : "요청 속도 제한 해제");
+        });
 
         JPanel statusPanel = new JPanel(new BorderLayout(8, 8));
         statusPanel.setBorder(BorderFactory.createTitledBorder("실시간 실행 대시보드"));
@@ -266,6 +287,13 @@ public class Main {
         });
 
         btnRun.addActionListener(e -> {
+            RunControl.reset();
+            limitRequests.setSelected(true);
+            limitRequests.setEnabled(true);
+            btnPause.setText("일시정지");
+            btnPause.setEnabled(true);
+            btnRun.setEnabled(false);
+            lblControl.setText("실행 중");
             clearLog();
             resetExecutionDashboard();
             startExecutionTimer();
@@ -370,6 +398,7 @@ public class Main {
 
                     lblStatus.setText("상태: [3/3] 최종 결과 분석 중...");
                     setExecutionStage(3, "3/3 최종 결과 분석 중");
+                    RunControl.awaitRequest();
                     CustomAnalyzer analyzer = new CustomAnalyzer();
                     analyzer.analyzeData(
                             result.authorBox, result.IDBox, result.IpBox,
@@ -403,7 +432,14 @@ public class Main {
                     JOptionPane.showMessageDialog(frame, ex.getMessage(), "에러", JOptionPane.ERROR_MESSAGE);
                 } finally {
                     stopExecutionTimer();
-                    btnRun.setEnabled(true);
+                    SwingUtilities.invokeLater(() -> {
+                        RunControl.setPaused(false);
+                        btnPause.setEnabled(false);
+                        btnPause.setText("일시정지");
+                        limitRequests.setEnabled(false);
+                        lblControl.setText("실행 종료");
+                        btnRun.setEnabled(true);
+                    });
                 }
             }).start();
         });

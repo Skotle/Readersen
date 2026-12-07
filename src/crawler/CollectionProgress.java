@@ -11,6 +11,8 @@ public final class CollectionProgress {
     private static final long PUBLISH_INTERVAL_NANOS = 100_000_000L;
     private static final AtomicInteger posts = new AtomicInteger();
     private static final AtomicInteger comments = new AtomicInteger();
+    private static final AtomicInteger completedCommentRequests = new AtomicInteger();
+    private static final AtomicInteger finishedCommentRequests = new AtomicInteger();
     private static final Set<String> authorKeys = ConcurrentHashMap.newKeySet();
     private static final AtomicLong lastPublishedAt = new AtomicLong();
     private static volatile Consumer<Snapshot> listener = snapshot -> {};
@@ -25,6 +27,8 @@ public final class CollectionProgress {
     public static void reset() {
         posts.set(0);
         comments.set(0);
+        completedCommentRequests.set(0);
+        finishedCommentRequests.set(0);
         authorKeys.clear();
         lastPublishedAt.set(0L);
         publishNow();
@@ -34,6 +38,22 @@ public final class CollectionProgress {
         posts.incrementAndGet();
         addAuthor(name, uid, ip);
         publishThrottled();
+    }
+
+    public static void recordCommentRequest() {
+        completedCommentRequests.incrementAndGet();
+    }
+
+    public static void recordFinishedCommentRequest() {
+        finishedCommentRequests.incrementAndGet();
+    }
+
+    public static int finishedCommentRequests() {
+        return finishedCommentRequests.get();
+    }
+
+    public static int completedCommentRequests() {
+        return completedCommentRequests.get();
     }
 
     public static void recordComment(String name, String uid, String ip) {

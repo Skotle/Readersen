@@ -110,6 +110,7 @@ public class comment_Parser {
                                         }
 
                                         int done = completed.incrementAndGet();
+                                        CollectionProgress.recordCommentRequest();
 
                                         if (done > 0) {
                                             long elapsed = System.currentTimeMillis() - startTime;
@@ -139,6 +140,7 @@ public class comment_Parser {
                     failedRequests.incrementAndGet();
                     System.out.println("\n글 번호: " + articleNo + " 처리 실패: " + e.getMessage());
                 } finally {
+                    CollectionProgress.recordFinishedCommentRequest();
                     if (acquired) {
                         semaphore.release();
                     }
@@ -156,7 +158,7 @@ public class comment_Parser {
         }
 
         long totalElapsed = System.currentTimeMillis() - startTime;
-        double finalRpSec = targets.size() / (totalElapsed / 1000.0);
+        double finalRpSec = completed.get() / Math.max(0.001, totalElapsed / 1000.0);
 
         System.out.println("\n소요: " + (double) totalElapsed / 1000 + "초");
         System.out.println("모든 요청 완료, 총 집계: " + allComments.size());
@@ -170,7 +172,7 @@ public class comment_Parser {
         double min = snapshot.isEmpty() ? Double.NaN : Collections.min(snapshot);
 
         System.out.println("\n최대 속도: " + (Double.isNaN(max) ? "N/A" : max) + " r/s");
-        System.out.println("평균 속도: " + finalRpSec + " r/s");
+        System.out.println("성공 요청 평균 속도 (일시정지 포함): " + finalRpSec + " r/s");
         System.out.println("최저 속도: " + (Double.isNaN(min) ? "N/A" : min) + " r/s\n");
         System.out.println("총 재시도 횟수: " + totalRetries.get());
         System.out.println("총 실패 요청 수: " + failedRequests.get());

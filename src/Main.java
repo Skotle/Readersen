@@ -36,12 +36,15 @@ public class Main {
     private static final JTextArea txtLog = new JTextArea();
     private static final int MAX_LOG_CHARS = 200_000;
     private static final Pattern FRACTION_PATTERN = Pattern.compile("(\\d+)\\s*/\\s*(\\d+)");
-    private static final Pattern SPEED_PATTERN = Pattern.compile("([0-9]+(?:\\.[0-9]+)?)\\s*r/s");
-    private static final Pattern ETA_PATTERN = Pattern.compile("남은\\s*(\\d+)초");
     private static final Pattern DATE_RANGE_PATTERN = Pattern.compile(
             "날짜 범위:\\s*(\\d{4}-\\d{2}-\\d{2})\\s*~\\s*(\\d{4}-\\d{2}-\\d{2})");
     private static javax.swing.Timer executionTimer;
     private static long executionStartedAt;
+    private static final Deque<SpeedPoint> speedPoints = new ArrayDeque<>();
+    private static boolean measuringCommentSpeed;
+    private static boolean speedPaused;
+    private static int commentTargets;
+    private record SpeedPoint(long timeNanos, int completed) {}
     private static int collectedPosts;
     private static int collectedComments;
     private static int uniqueAuthors;
@@ -139,6 +142,12 @@ public class Main {
         btnPause.addActionListener(e -> {
             boolean pause = "일시정지".equals(btnPause.getText());
             RunControl.setPaused(pause);
+            speedPaused = pause;
+            speedPoints.clear();
+            if (pause) {
+                lblSpeed.setText("현재 속도: 일시정지");
+                lblEta.setText("남은 시간: -");
+            }
             btnPause.setText(pause ? "재개" : "일시정지");
             lblControl.setText(pause ? "일시정지 중 (진행 중인 요청은 완료)" : "실행 중");
             System.out.println(pause ? "새 요청을 일시정지합니다." : "요청을 재개합니다.");
@@ -827,6 +836,9 @@ public class Main {
         lblCounts.setText("누적: 글 0 | 댓글 0 | 작성자 0");
         lblDateRange.setText("날짜 진행: -");
         speedChart.reset();
+        speedPoints.clear();
+        measuringCommentSpeed = false;
+        speedPaused = false;
         CollectionProgress.reset();
     }
 
@@ -837,8 +849,31 @@ public class Main {
         executionTimer = new javax.swing.Timer(1000, e -> {
             long elapsedSeconds = Math.max(0, (System.currentTimeMillis() - executionStartedAt) / 1000);
             lblElapsed.setText("경과 시간: " + formatDuration(elapsedSeconds));
+            updateCommentSpeed();
         });
         executionTimer.start();
+    }
+
+    private static void updateCommentSpeed() {
+        if (!measuringCommentSpeed || speedPaused) return;
+        long now = System.nanoTime();
+        int completed = CollectionProgress.completedCommentRequests();
+        speedPoints.addLast(new SpeedPoint(now, completed));
+        while (speedPoints.size() > 2 && now - speedPoints.peekFirst().timeNanos() > 5_000_000_000L) {
+            speedPoints.removeFirst();
+        }
+        SpeedPoint first = speedPoints.peekFirst();
+        double seconds = (now - first.timeNanos()) / 1_000_000_000.0;
+        if (seconds < 0.5) return;
+        double rate = (completed - first.completed()) / seconds;
+        lblSpeed.setText(String.format("최근 속도: %.2f r/s", rate));
+        speedChart.addSample(rate);
+        if (rate > 0) {
+            long remaining = (long) Math.ceil(Math.max(0, commentTargets - CollectionProgress.finishedCommentRequests()) / rate);
+            lblEta.setText("남은 시간: " + formatDuration(remaining));
+        } else {
+            lblEta.setText("남은 시간: -");
+        }
     }
 
     private static void stopExecutionTimer() {
@@ -928,6 +963,12 @@ public class Main {
 
     private static void prepareCommentDashboard(int targets, boolean includeComments) {
         SwingUtilities.invokeLater(() -> {
+            commentTargets = targets;
+            speedPoints.clear();
+            measuringCommentSpeed = includeComments && targets > 0;
+            if (measuringCommentSpeed && !speedPaused) {
+                speedPoints.addLast(new SpeedPoint(System.nanoTime(), CollectionProgress.completedCommentRequests()));
+            }
             commentProgress.setIndeterminate(false);
             commentProgress.setMaximum(Math.max(1, targets));
             commentProgress.setValue(0);
@@ -946,6 +987,10 @@ public class Main {
     private static void completeCommentDashboard(boolean parsed) {
         CollectionProgress.publishNow();
         SwingUtilities.invokeLater(() -> {
+            measuringCommentSpeed = false;
+            speedPoints.clear();
+            lblSpeed.setText("현재 속도: -");
+            lblEta.setText("남은 시간: -");
             if (parsed) {
                 commentProgress.setValue(commentProgress.getMaximum());
                 commentProgress.setString("댓글 대상 처리 완료");
@@ -1063,17 +1108,7 @@ public class Main {
                     commentProgress.setString("댓글 " + done + "/" + total);
                 }
 
-                Matcher speed = SPEED_PATTERN.matcher(clean);
-                if (speed.find()) {
-                    double rps = Double.parseDouble(speed.group(1));
-                    lblSpeed.setText(String.format("현재 속도: %.2f r/s", rps));
-                    speedChart.addSample(rps);
-                }
 
-                Matcher eta = ETA_PATTERN.matcher(clean);
-                if (eta.find()) {
-                    lblEta.setText("남은 시간: " + formatDuration(Long.parseLong(eta.group(1))));
-                }
             }
         });
     }

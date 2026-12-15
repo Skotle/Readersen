@@ -1,5 +1,12 @@
 package crawler;
 
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
+import com.google.gson.Strictness;
+
 import java.net.CookieManager;
 import java.net.CookiePolicy;
 import java.net.URI;
@@ -10,12 +17,10 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -29,6 +34,8 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public class comment_Parser {
+    private static final Gson JSON = new GsonBuilder().setStrictness(Strictness.STRICT).create();
+
     private record CommentEntry(String name, String uid, String ip, String date, String memo) {}
 
     public static subResult geulp(String ID, String TYPE, ArrayList<String> targets, int concurrency) {
@@ -43,7 +50,6 @@ public class comment_Parser {
                 .build();
 
         ConcurrentLinkedQueue<CommentEntry> allComments = new ConcurrentLinkedQueue<>();
-        List<Double> pers = Collections.synchronizedList(new ArrayList<>());
 
         long startTime = System.currentTimeMillis();
 
@@ -68,11 +74,9 @@ public class comment_Parser {
                     acquired = true;
 
                     sendWithRetry(client, ID, TYPE, articleNo, 3,
-                            totalRetries, failedRequests)
-                            .thenAccept(response -> {
+                            totalRetries)
+                            .thenAccept(commentData -> {
 
-                                        List<Map<String, String>> commentData =
-                                                extractNamesWithInfo(response);
                                         Set<String> excludeNames = new HashSet<>(
                                                 Arrays.asList("댓글돌이", "추천제외1", "추천제외2")
                                         );
@@ -109,22 +113,13 @@ public class comment_Parser {
                                             CollectionProgress.recordComment(displayName, uid, ip);
                                         }
 
-                                        int done = completed.incrementAndGet();
-                                        CollectionProgress.recordCommentRequest();
-
-                                        if (done > 0) {
-                                            long elapsed = System.currentTimeMillis() - startTime;
-                                            double rps = done / Math.max(0.001, elapsed / 1000.0);
-                                            double pct = (double) done / targets.size() * 100;
-
-                                            if (pct > 20) pers.add(rps);
-
-                                            double remaining = (targets.size() - done) / rps;
-                                            if (done%10==0) {
-                                                System.out.printf(
-                                                        "\r진행: %d/%d (%.2f%%), %.2f r/s, 남은 %d초",
-                                                        done, targets.size(), pct, rps, (int) remaining
-                                                );
+                                        synchronized (completed) {
+                                            int done = completed.incrementAndGet();
+                                            CollectionProgress.recordCommentRequest();
+                                            if (done % 10 == 0 || done == targets.size()) {
+                                                double pct = (double) done / targets.size() * 100;
+                                                System.out.printf("진행: %d/%d (%.2f%%)%n",
+                                                        done, targets.size(), pct);
                                             }
                                         }
 
@@ -163,17 +158,7 @@ public class comment_Parser {
         System.out.println("\n소요: " + (double) totalElapsed / 1000 + "초");
         System.out.println("모든 요청 완료, 총 집계: " + allComments.size());
 
-        List<Double> snapshot;
-        synchronized (pers) {
-            snapshot = new ArrayList<>(pers);
-        }
-
-        double max = snapshot.isEmpty() ? Double.NaN : Collections.max(snapshot);
-        double min = snapshot.isEmpty() ? Double.NaN : Collections.min(snapshot);
-
-        System.out.println("\n최대 속도: " + (Double.isNaN(max) ? "N/A" : max) + " r/s");
         System.out.println("성공 요청 평균 속도 (일시정지 포함): " + finalRpSec + " r/s");
-        System.out.println("최저 속도: " + (Double.isNaN(min) ? "N/A" : min) + " r/s\n");
         System.out.println("총 재시도 횟수: " + totalRetries.get());
         System.out.println("총 실패 요청 수: " + failedRequests.get());
 
@@ -195,10 +180,9 @@ public class comment_Parser {
         return new subResult(resultNames, resultIDs, resultIps, resultDays, resultContents);
     }
 
-    private static CompletableFuture<String> sendWithRetry(HttpClient client, String ID, String TYPE,
+    private static CompletableFuture<List<Map<String, String>>> sendWithRetry(HttpClient client, String ID, String TYPE,
                                                            int articleNo, int maxRetry,
-                                                           AtomicInteger totalRetries,
-                                                           AtomicInteger failedRequests) {
+                                                           AtomicInteger totalRetries) {
         String galleryType = "mini".equals(TYPE) ? "MI" : "m".equals(TYPE) ? "M" : "G";
         String boardPath = "mini".equals(TYPE) ? "mini/" : "m".equals(TYPE) ? "mgallery/" : "";
         String encodedId = java.net.URLEncoder.encode(ID, StandardCharsets.UTF_8);
@@ -228,12 +212,7 @@ public class comment_Parser {
                     if (response.statusCode() != 200) {
                         throw new IllegalStateException("댓글 HTTP " + response.statusCode());
                     }
-                    String body = response.body().strip();
-                    if (!body.startsWith("{") || !body.endsWith("}")
-                            || !body.contains("\"comments\"") || !body.contains("\"total_cnt\"")) {
-                        throw new IllegalStateException("댓글 응답 형식 오류 (HTTP 200, 정상 댓글 응답이 아님)");
-                    }
-                    return body;
+                    return extractNamesWithInfo(response.body());
                 })
                 .exceptionallyCompose(ex -> {
                     if (maxRetry > 0) {
@@ -242,80 +221,66 @@ public class comment_Parser {
                         return CompletableFuture.supplyAsync(() -> true,
                                         CompletableFuture.delayedExecutor(4L - maxRetry, TimeUnit.SECONDS))
                                 .thenCompose(ignored -> sendWithRetry(client, ID, TYPE, articleNo,
-                                        maxRetry - 1, totalRetries, failedRequests));
+                                        maxRetry - 1, totalRetries));
                     }
                     // The caller records the failure once and excludes it from successful requests.
                     return CompletableFuture.failedFuture(ex);
                 });
     }
     private static List<Map<String, String>> extractNamesWithInfo(String json) {
-        List<Map<String, String>> result = new ArrayList<>();
-        int idx = 0;
+        String body = json.strip();
+        if (body.startsWith("\uFEFF")) body = body.substring(1).strip();
+        if (body.isEmpty()) throw invalidResponse("빈 본문");
+        if (body.startsWith("<")) throw invalidResponse("HTML 또는 XML 응답");
 
-        while ((idx = json.indexOf("{\"no\":", idx)) != -1) {
-            int endIdx = json.indexOf("}", idx);
-            if (endIdx == -1) break;
-            String commentJson = json.substring(idx, endIdx + 1);
-
-            String name = extractValue(commentJson, "\"name\":\"");
-            String userId = extractValue(commentJson, "\"user_id\":\"");
-            String ip = extractValue(commentJson, "\"ip\":\"");
-            String nicktype = extractValue(commentJson, "\"nicktype\":\"");
-            String datedata = extractValue(commentJson, "\"reg_date\":\"");
-            String content = normalizeContent(extractValue(commentJson, "\"memo\":\""));
-
-            if (name != null) name = decodeUnicode(name);
-            if (userId == null) userId = "";
-            if (ip == null) ip = "";
-            if (nicktype == null) nicktype = "";
-            if (content == null) content = "";
-
-            Map<String, String> data = new HashMap<>();
-            data.put("name", name);
-            data.put("user_id", userId);
-            data.put("ip", ip);
-            data.put("nicktype", nicktype);
-            data.put("reg_date", datedata);
-            data.put("content", content);
-
-            result.add(data);
-            idx = endIdx + 1;
+        JsonElement root;
+        try {
+            root = JSON.fromJson(body, JsonElement.class);
+        } catch (JsonParseException ex) {
+            throw invalidResponse("JSON 구문 오류");
         }
+        if (!root.isJsonObject()) throw invalidResponse("JSON 객체가 아님");
+        JsonObject envelope = root.getAsJsonObject();
+        JsonElement comments = envelope.get("comments");
+        if (comments == null || comments.isJsonNull()) {
+            if ("0".equals(field(envelope, "total_cnt"))) return List.of();
+            throw invalidResponse("댓글 목록 누락");
+        }
+        if (!comments.isJsonArray()) throw invalidResponse("댓글 목록이 배열이 아님");
 
+        List<Map<String, String>> result = new ArrayList<>();
+        for (JsonElement element : comments.getAsJsonArray()) {
+            if (!element.isJsonObject()) throw invalidResponse("댓글 항목이 객체가 아님");
+            JsonObject comment = element.getAsJsonObject();
+            if (!comment.has("no")) continue;
+            Map<String, String> data = new HashMap<>();
+            for (String key : List.of("name", "user_id", "ip", "nicktype", "reg_date")) {
+                data.put(key, field(comment, key));
+            }
+            data.put("content", normalizeContent(field(comment, "memo")));
+            result.add(data);
+        }
         return result;
     }
 
-    private static String extractValue(String json, String key) {
-        int keyIdx = json.indexOf(key);
-        if (keyIdx == -1) return null;
-        int start = keyIdx + key.length();
-        int end = json.indexOf("\"", start);
-        if (end == -1) return null;
-        return json.substring(start, end);
+    private static IllegalStateException invalidResponse(String reason) {
+        return new IllegalStateException("댓글 응답 형식 오류 (HTTP 200, " + reason + ")");
+    }
+
+    private static String field(JsonObject object, String key) {
+        JsonElement value = object.get(key);
+        return value != null && value.isJsonPrimitive() ? value.getAsString() : "";
     }
 
     private static String normalizeContent(String content) {
         if (content == null || content.isEmpty()) return "";
 
-        content = decodeUnicode(content);
         content = content.replaceAll("<[^>]*>?|&nbsp;", "");
         content = content.replace("- dc App", "");
-        content = content.replace("\\\"", "\"")
-                .replace("\\/", "/")
-                .replace("&lt;", "<")
+        content = content.replace("&lt;", "<")
                 .replace("&gt;", ">")
                 .replace("&amp;", "&");
         return content.trim().replaceAll("\\s+", " ");
-    }
-
-    private static String decodeUnicode(String input) {
-        try {
-            Properties p = new Properties();
-            p.load(new java.io.StringReader("a=" + input));
-            return p.getProperty("a");
-        } catch (Exception e) {
-            return input;
-        }
     }
 
     private static String normalizeDate(String date) {
